@@ -1,0 +1,10 @@
+# A bar hung from a frame by one end, started level: the joint is 'swing'.
+links:
+  - part: frame
+  - part: bar
+    connect:
+      name: frame
+      with: eye
+      to: axle
+      joint: swing
+      toParams: { turnZ: 90 }

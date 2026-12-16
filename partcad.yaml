@@ -1,0 +1,269 @@
+# The Webots plugin for PartCAD: everything PartCAD knows about a Webots world,
+# and the simulator that runs it.
+#
+# Three entry points, one per thing PartCAD can be taught by a package, all
+# about the same format:
+#
+#   export:      write a PartCAD scene or assembly out as a `.wbt` world
+#   simulation:  run one in Webots and say where everything ended up
+#   open:        open one in the Webots GUI (`pc ide open --with webots`)
+#
+# They are declared together because they are one piece of knowledge: the
+# simulator is what decides what the file has to say in the first place.
+# There is no `import:` yet -- reading a world means expanding Webots' PROTO
+# nodes, which only Webots itself does completely, and a reader that kept
+# half of a world and dropped the rest would not be one.
+#
+# `urdf` is the counter-example and stays in PartCAD's `//builtin/import`: a
+# URDF describes a robot rather than any one engine's world. (Webots reads one
+# too, through `urdf2webots`, as a PROTO of a robot -- which is a shortcut for a
+# robot but not for a scene of several free bodies, so this package writes its
+# own world.)
+
+name: //pub/feature/simulate/webots
+desc: Writing, opening and simulating a Webots world.
+
+# The PartCAD that hands every exporter the tree ('shape_tree'), resolves every
+# part's mass, centre of mass and inertia, and ships what this package's two
+# scripts import from its sandbox: 'kinematics' (the body rule and the native
+# joint types, partcad/partcad#784 and #804, with 'rezeroed()', 'joint_map()'
+# and 'reading()'), 'naming' (#799) and the run's budget as request["timeout"]
+# (#797). 0.8.220 is the first release published with all of them; this
+# package is written against the release it was tested with.
+partcad: ">=0.8.220"
+
+docs:
+  intro: |
+    [Webots](https://cyberbotics.com/) describes a simulation world in a
+    `.wbt` file of nodes -- a `Solid` per rigid body, a `HingeJoint`,
+    `SliderJoint` or `BallJoint` between two of them -- and runs it with ODE.
+    This package writes a PartCAD scene or assembly as one, and runs it.
+
+    `pc qual test --simulation` runs one under gravity and reports where
+    everything ended up, in the vocabulary
+    [partcad-sim-mujoco](https://github.com/partcad/partcad-sim-mujoco) and
+    [partcad-sim-gazebo](https://github.com/partcad/partcad-sim-gazebo)
+    report in, so one validation reads all three: `before` and `after` each
+    carry `time`, a `bodies` object -- each body's position `pos` in
+    **millimetres** and orientation `quat` (`w x y z`) in the scene's frame,
+    under PartCAD's name -- and a `joints` object, each joint under PartCAD's
+    name in degrees or millimetres, counted from PartCAD's zero.
+
+    | `type` | in Webots | `pos` | `vel` |
+    | --- | --- | --- | --- |
+    | `revolute` | a `HingeJoint` | degrees | deg/s |
+    | `prismatic` | a `SliderJoint` | mm | mm/s |
+    | `ball` | a `BallJoint` | its three turns, and `quat` | angular velocity, deg/s |
+    | `floating` | a free `Solid` | its six freedoms against the body it was connected to, and `quat` | by parameter, and `angular` |
+
+    A cylindrical, screw, universal, planar or composite joint has no Webots
+    joint this package can stand behind, and the export **refuses** it,
+    naming it and the ways on -- MuJoCo writes every type, Gazebo a screw and
+    a universal joint -- rather than write links of a mass nobody measured.
+    (Webots' `Hinge2Joint` will not join a body welded to the world, so it is
+    not written for a universal joint.)
+
+    ### Where a joint starts
+
+    Webots states it: a joint's `position` is its value as the world loads,
+    and its body is written where that puts it. So a hinge and a slider keep
+    PartCAD's zero -- `position` is the `toParams` start and the stops are
+    PartCAD's bounds -- and a ball, which has no such field, is written where
+    it starts and read back through its joint map.
+
+    ### Gravity
+
+    Webots' gravity is a magnitude along its down axis. A scene whose gravity
+    leans -- 15 degrees, in the `tilted` scene of PartCAD's examples -- is
+    written with everything in it, the ground included, inside one `Pose`
+    turned so that its gravity points down, and every reading is turned back
+    into the scene's frame. The gravity a run uses is, in order: `params:
+    {gravity: ...}` on the `qual: sim:` entry, the scene's, then Webots' own
+    9.81 straight down.
+
+    ### Friction, contact and collision
+
+    Webots states friction for a pair of materials, not for a body. Every
+    pair is written out at the **larger** of the two bodies' coefficients --
+    MuJoCo's rule -- and the ground at 1.0, so a body on the ground meets it
+    at no less than that; a body that states none is 1.0, and no contact
+    bounces (Webots' own default pair bounces half way back). ODE collides two
+    triangle meshes with each other badly, so a part whose solid is exactly a
+    box, a sphere or a cylinder is collided as Webots' own primitive, and the
+    export warns where two mesh bodies may touch.
+
+    ### What is not modelled
+
+    A scene's `medium:`: Webots' fluid drags each body by coefficients a
+    scene does not state, so a Webots run of a scene filled with water is a
+    run in a vacuum, and the export says so. Joint, weld and contact forces:
+    Webots gives a supervisor none of them, so each body's `loads` are its
+    weight alone, and the run says so.
+
+    ### Webots itself is not a Python package
+
+    There is no wheel that carries a Webots, so the simulation runs it the
+    two ways `pc ide open --with webots` does: the `webots` on this machine if
+    there is one, and otherwise this package's image, which `dockerImage`
+    below names and PartCAD's `docker` sandbox is built from.
+  usage: |
+    Import this package and name it from the sections that use it:
+
+    ```yaml
+    dependencies:
+      sim-webots:
+        type: git
+        url: https://github.com/partcad/partcad-sim-webots.git
+
+    scenes:
+      stack:
+        type: assy
+        qual:
+          sim:
+            stands:
+              path: sim-webots:webots
+              offset: [[0, 0, 10], [0, 0, 1], 0]
+              validation: |
+                max(
+                    abs(after["bodies"][name]["pos"][2] - before["bodies"][name]["pos"][2])
+                    for name in before["bodies"]
+                ) < 2.0
+    ```
+
+    ```shell
+    pc qual test --simulation -S stack       # run it and check the validation
+    pc export -t sim-webots:wbt -S stack     # write the world out
+    pc ide open --with webots stack.wbt      # and look at it
+    ```
+
+export:
+  wbt:
+    desc: |
+      A Webots world: a `.wbt` file plus the mesh files it references, written
+      from the assembly *tree* -- a `Solid` per body PartCAD's body rule finds,
+      every joint as Webots' own, under PartCAD's names.
+    path: export_wbt.py
+    extension: wbt
+    # OpenCASCADE and nothing else: this is text and arithmetic, plus the
+    # triangulation of what it writes. No Webots is involved in writing a
+    # world. The OCP build PartCAD's own exporters pin.
+    pythonRequirements:
+      - cadquery-ocp-novtk==7.9.3.1.1
+    # The meshes are written by this exporter itself, so it takes the mesh
+    # options too. They are written in metres: a Webots 'Mesh' has no scale.
+    tolerance: 0.1
+    angularTolerance: 0.1
+    # Weld every body nothing holds to the world -- a scene element not
+    # 'fixed', the root of an assembly placed in one -- by writing it with no
+    # 'Physics', for a file somebody opens to look at. The joints inside an
+    # assembly are written either way, so a pendulum opened in Webots still
+    # swings. A body 'fixed' in its scene is welded whatever this says. The
+    # simulation below turns this off.
+    static: true
+    # Collide a part whose solid is exactly a box, a sphere or a cylinder as
+    # Webots' own primitive of its size, which ODE collides well with
+    # everything, rather than as its triangle mesh, which ODE collides badly
+    # with another mesh. 'false' collides every part as its mesh.
+    primitives: true
+    # The ground: an infinite plane at z = 0, of friction 1.0, which is what
+    # makes the file usable rather than what the scene says.
+    ground_plane: true
+    # Webots' step, in seconds, written as 'WorldInfo' 'basicTimeStep'. Webots'
+    # own is 32 ms, far too coarse for a contact; this is Gazebo's 1 ms.
+    timestep: 0.001
+    # Write '<file>.names.json' beside the world: which DEF each PartCAD body
+    # and joint became, each joint's map back into PartCAD's terms
+    # ('kinematics.joint_map()'), and what a run needs that a world does not
+    # say where a supervisor can read it. Off for a file somebody exports to
+    # open; the simulation below turns it on.
+    names_file: false
+    # 'mesh_dir' defaults to '<file stem>_meshes' next to the world file.
+    # 'density' (kg/m^3) is what PartCAD weighs a part at that states no
+    # density and is made of nothing that does, and what Webots weighs a body
+    # PartCAD could not weigh at; it defaults to aluminium's.
+    # mesh_dir: <directory>
+    # density: 2700.0
+    #
+    # 'gravity' (m/s^2) is not given a default here, deliberately: a scene's
+    # gravity is the scene's to state, and a value here would beat every scene.
+    # gravity: [0.0, 0.0, -9.81]
+    #
+    # Hand the exporter what the parts report about themselves -- mass,
+    # inertia, friction, colour -- and the scene's world: its gravity and the
+    # fluid it is filled with.
+    properties: true
+
+simulation:
+  webots:
+    desc: Run the scene in Webots under gravity and report where everything ended up.
+    path: simulate_webots.py
+    # The format the scene is handed over in, resolved in this package: the
+    # `export:` entry above is what writes it.
+    format: wbt
+    # How that export is asked for: every free body free to move, and the
+    # sidecar a run reads PartCAD's names and the joints' maps back out of.
+    formatOptions:
+      static: false
+      names_file: true
+    # Where Webots comes from on a machine that does not have it: this
+    # package's image (`container/Dockerfile`), which is Cyberbotics' own
+    # `cyberbotics/webots:R2027a-ubuntu26.04` with the Python a PartCAD sandbox
+    # builds its environment with. A machine on another sandbox ignores it, and
+    # this script looks for a `webots` of its own instead -- on PATH, under
+    # WEBOTS_HOME, or where Webots installs itself.
+    dockerImage: ghcr.io/partcad/partcad-sim-webots:latest
+    # The Python that image carries: Ubuntu 26.04's python3, 3.14. The
+    # environment is built with the image's own interpreter.
+    pythonVersion: "3.14"
+    # What this script imports beyond the standard library: numpy draws the
+    # snapshots (see 'snapshot_raster.py'), and FFmpeg, from the
+    # `imageio-ffmpeg` wheel, encodes the video. The supervisor that runs inside
+    # Webots imports nothing but Webots' own controller library and the
+    # standard library.
+    pythonRequirements:
+      - numpy
+      - imageio-ffmpeg>=0.5,<1
+    # How long, in seconds of simulated time.
+    duration: 10.0
+    # Webots' step, in seconds, over what the world says (1 ms, from the
+    # export). A reading can be taken every millisecond at most -- Webots
+    # steps a supervisor in whole milliseconds -- so a step that is not a whole
+    # number of milliseconds is one that divides a millisecond (0.5 ms, 0.25,
+    # 0.2, ...).
+    # timestep: 0.001
+    #
+    # The gravity to run under, in m/s^2, over the scene's. No default, for the
+    # reason the export has none.
+    # gravity: [0.0, 0.0, -9.81]
+    #
+    # Report where every body and joint is at each of these many evenly spaced
+    # instants, as 'samples'. Zero reports only 'before' and 'after'.
+    samples: 0
+    # Report each body's mass, centre of mass, acceleration, angular velocity
+    # and angular acceleration in every reading, and the loads on it Webots can
+    # say -- its weight; see "Loads" in README.md for what it cannot -- and
+    # which parts each body is welded from ('parts'). False reports poses alone.
+    loads: true
+    # How long the whole run may take, in wall-clock seconds. Not stated here,
+    # so that it is PartCAD's to work out (see 'run_budget' in PartCAD); the
+    # script stops a little before it, saying how far the run got.
+    # timeout: 300.0
+    #
+    # How long Webots may take to load the world and start the supervisor, in
+    # wall-clock seconds: a Webots that has said nothing by then has hung while
+    # it started.
+    startup_timeout: 120.0
+
+open:
+  webots:
+    displayName: Webots
+    # Cyberbotics' own image, and the one the simulation runs in.
+    image: cyberbotics/webots:R2027a-ubuntu26.04
+    binaries: [webots]
+    macosApps: [Webots.app]
+    macosExecutable: Contents/MacOS/webots
+    windowsGlobs: ["Webots*/msys64/mingw64/bin/webotsw.exe", "Webots*/msys64/mingw64/bin/webots.exe"]
+    # Webots reads its own worlds and no other description of an arrangement,
+    # and `pc ide open` does not convert a scene into one.
+    sceneType: wbt
+    sceneExtensions: [".wbt"]

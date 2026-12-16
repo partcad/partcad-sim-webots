@@ -1,0 +1,161 @@
+# A package that simulates through this plugin, for the tests to use.
+#
+# It declares the plugin as a `local` dependency on the repository this file is
+# in, which is what a user's package declares as a `git` one: what is under test
+# is the plugin being used the way a package uses it.
+#
+# Deliberately unnamed: a root package's `name:` is what it calls itself, and
+# naming this one would put the plugin under that name while the context
+# registers it at `//sim-webots`.
+#
+# Every part is `type: basic` -- a cuboid, declared by its dimensions -- so that
+# nothing here needs a CAD script, and every one of them is a box the exporter
+# collides as Webots' own (see 'primitive_of' in export_wbt.py). The physics is
+# the examples' in PartCAD's own tree (`examples/feature_simulate` and
+# `examples/feature_simulate_joints`), whose closed forms the live tests check.
+
+dependencies:
+  sim-webots:
+    type: local
+    path: ../..
+
+materials:
+  aluminium:
+    density: 2700
+    mu: 1.05
+  ptfe:
+    density: 2200
+    mu: 0.04
+  water:
+    density: 999.1
+    viscosity: 0.001138
+
+interfaces:
+  axle:
+    desc: A horizontal pin a bar hangs from and turns about, along its port's Z axis
+    ports:
+      pin: [[0, 0, 0], [0, 0, 1], 0]
+    motion:
+      type: revolute
+      limits: { lower: -120, upper: 120 }
+  eye:
+    desc: The hole at the end of a bar that an axle goes through
+    ports:
+      bore: [[0, 0, 0], [0, 0, 1], 0]
+    mates:
+      axle: {}
+
+parts:
+  frame:
+    desc: A 40 mm cube, its axle on the +Y face
+    type: basic
+    cuboid: 40
+    implements:
+      axle:
+        side: [[0, 20, 0], [1, 0, 0], -90]
+  bar:
+    desc: A 300 x 20 x 10 mm bar from its eye at the origin along +X
+    type: basic
+    cuboid: [300, 20, 10]
+    offset: [[150, 0, 0], [0, 0, 1], 0]
+    parameters:
+      material: {type: string, default: ":aluminium"}
+    implements:
+      eye:
+        end: [[0, -10, 0], [1, 0, 0], 90]
+  block:
+    desc: A 20 mm cube of aluminium, centred on its origin
+    type: basic
+    cuboid: 20
+    # A basic part takes what it is made of as its 'material' parameter.
+    parameters:
+      material: {type: string, default: ":aluminium"}
+  block_ptfe:
+    desc: The same cube in PTFE
+    type: basic
+    cuboid: 20
+    parameters:
+      material: {type: string, default: ":ptfe"}
+  float:
+    desc: A sealed float, a 20 mm cube weighing 3 g, less than the 8 g of water it displaces
+    type: basic
+    cuboid: 20
+    properties:
+      physics:
+        mass: 0.003
+
+assemblies:
+  pendulum:
+    type: assy
+    path: pendulum.assy
+
+scenes:
+  bolted:
+    desc: An empty world with its subject bolted down by its root
+    type: assy
+    path: bolted.assy
+    gravity: [0, 0, -9.81]
+    parameters:
+      subject:
+        type: string
+        default: pendulum
+      subject_kind:
+        type: string
+        default: assembly
+      subject_offset:
+        type: string
+        default: "0 0 400 0 0 1 0"
+  open:
+    desc: An empty world with its subject free in it
+    type: assy
+    path: open.assy
+    gravity: [0, 0, -9.81]
+    parameters:
+      subject:
+        type: string
+        default: block
+      subject_kind:
+        type: string
+        default: part
+      subject_offset:
+        type: string
+        default: "0 0 10 0 0 1 0"
+  tilted:
+    desc: An empty world whose gravity leans 15 degrees off vertical, towards +X
+    type: assy
+    path: open.assy
+    gravity: [2.539, 0, -9.476]
+    parameters:
+      subject:
+        type: string
+        default: stable
+      subject_kind:
+        type: string
+        default: scene
+      subject_offset:
+        type: string
+        default: "0 0 10 0 0 1 0"
+  tank:
+    desc: A world full of fresh water, its subject 100 mm above the floor
+    type: assy
+    path: open.assy
+    medium: :water
+    gravity: [0, 0, -9.81]
+    parameters:
+      subject:
+        type: string
+        default: float
+      subject_kind:
+        type: string
+        default: part
+      subject_offset:
+        type: string
+        default: "0 0 100 0 0 1 0"
+  stable:
+    desc: Two aluminium blocks, one squarely on the other
+    type: assy
+    path: stable.assy
+  slippery:
+    desc: The same two blocks in PTFE
+    type: assy
+    path: slippery.assy

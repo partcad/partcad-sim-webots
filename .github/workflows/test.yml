@@ -1,0 +1,78 @@
+# What this package can be checked for without a Webots in the room, and then
+# with one.
+#
+# Webots is a native program rather than a wheel, so the `pytest` job runs no
+# Webots, and every test that starts one is skipped there. What is left is
+# nearly all of this package: the writer, the world a run steps, and turning
+# what the supervisor records into what PartCAD reads. The `webots` job runs the
+# same tests again in the image the simulation runs in, where none is skipped:
+# the worlds the exporter writes, run in Webots and held to physics with a
+# known answer.
+#
+# Nightly as well as on a push, because half of what is under test is written
+# against PartCAD's sandbox contract -- 'kinematics', 'naming', 'ocp_serialize',
+# 'urdf_common' -- which lives in a package with a release cycle of its own. It
+# is installed from PartCAD's `devel` branch rather than from PyPI, so that a
+# change on `devel` that moves the contract fails here before it is released.
+name: Test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    - cron: "0 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The ends of what PartCAD supports.
+        python-version: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: |
+          set -e
+          python -m pip install --upgrade pip
+          # `partcad` for the sandbox contract the writer and the run are
+          # written against, from `devel` -- see the header of this file; numpy
+          # and FFmpeg for the snapshots and the video, as the simulation's
+          # `pythonRequirements` asks the sandbox for them. And OpenCASCADE, for
+          # the test of what the writer collides as a box, a sphere or a cylinder.
+          python -m pip install pytest numpy "imageio-ffmpeg>=0.5,<1" cadquery-ocp-novtk==7.9.3.1.1 \
+            "partcad @ git+https://github.com/partcad/partcad@devel"
+
+      - name: Run the tests
+        run: pytest -v -rs
+
+  # The real-Webots half, in the image PartCAD runs a simulation in, on what is
+  # published as `latest`. A change to the image itself is tested on the image
+  # it builds, by `image.yml`, with the same script.
+  webots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull the image
+        run: docker pull ghcr.io/partcad/partcad-sim-webots:latest
+
+      - name: Run the tests in it
+        run: container/test.sh ghcr.io/partcad/partcad-sim-webots:latest

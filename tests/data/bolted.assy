@@ -1,0 +1,7 @@
+# The subject, its root welded to the world where the offset says.
+{%- set offset = param_subject_offset.split() %}
+links:
+  - {{ param_subject_kind }}: "{{ param_subject }}"
+    name: subject
+    fixed: true
+    location: [[{{ offset[0] }}, {{ offset[1] }}, {{ offset[2] }}], [{{ offset[3] }}, {{ offset[4] }}, {{ offset[5] }}], {{ offset[6] }}]

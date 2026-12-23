@@ -16,6 +16,11 @@ axes), and a hinge's or a slider's 'position' (rad or m). Turning that into
 PartCAD's readings is 'simulate_webots.py''s, which can be tested without a
 Webots; this is kept to what only a supervisor can do.
 
+Where the plan names a 'stream', it also writes where every body and joint is
+at the plan's 'stream_rate' -- one line of JSON a frame, each written whole and
+flushed as Webots steps -- which 'simulate_webots.py' reads while the run goes
+on and hands PartCAD as the run's poses feed.
+
 It imports nothing but Webots' controller library and the standard library: it
 runs on whatever Python Webots starts, which is not the sandbox's.
 
@@ -39,6 +44,51 @@ def finite(values):
     return all(isinstance(v, (int, float)) and math.isfinite(v) for v in values)
 
 
+class Stream:
+    """Where every body and joint is, a line of JSON a frame at 'rate' frames a simulated second, into 'path'.
+
+    A frame is due as a video's frame or a feed's is, at k / rate from nought,
+    and is the first step at or past its instant; a step that passes two
+    instants writes one frame, and the next step the next. Each line is flushed
+    as it is written, so that the run's reader takes it while Webots goes on
+    stepping. Nothing here can stop the run: a file that cannot be written
+    stops the stream.
+    """
+
+    SLACK = 1e-9
+
+    def __init__(self, path, rate):
+        self.file = None
+        self.count = 0
+        try:
+            self.rate = float(rate or 0.0)
+        except (TypeError, ValueError):
+            self.rate = 0.0
+        if path and self.rate > 0:
+            try:
+                self.file = open(path, "a", encoding="utf-8")
+            except OSError:
+                self.file = None
+
+    def write(self, t, state, positions):
+        if self.file is None or t < self.count / self.rate - self.SLACK:
+            return
+        try:
+            self.file.write(json.dumps({"time": t, "bodies": state(False), "joints": positions()}) + "\n")
+            self.file.flush()
+            self.count += 1
+        except (OSError, ValueError, TypeError):
+            self.close()
+
+    def close(self):
+        if self.file is not None:
+            try:
+                self.file.close()
+            except OSError:
+                pass
+            self.file = None
+
+
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
     plan_file = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "plan.json")
@@ -52,7 +102,10 @@ def main():
     with open(output + ".started", "w", encoding="utf-8") as f:
         f.write("started\n")
 
+    stream = Stream(plan.get("stream"), plan.get("stream_rate"))
+
     def finish(status, **extra):
+        stream.close()
         result["status"] = status
         result.update(extra)
         result["time"] = supervisor.getTime()
@@ -133,6 +186,11 @@ def main():
         if frames and frames[0] <= slack:
             result["frames"].append({"time": 0.0, "bodies": state(False)})
             frames = frames[1:]
+
+        def positions():
+            return {name: field.getSFFloat() for name, field in joints.items()}
+
+        stream.write(supervisor.getTime(), state, positions)
         # The step after the first reading is what its accelerations are read
         # over, forwards: there is no step before it.
         first_step = True
@@ -147,6 +205,7 @@ def main():
                 result["first_step"] = {"time": supervisor.getTime(), "velocities": velocities()}
                 first_step = False
             t = supervisor.getTime()
+            stream.write(t, state, positions)
             if frames and t >= frames[0] - slack:
                 said = state(False)
                 while frames and t >= frames[0] - slack:

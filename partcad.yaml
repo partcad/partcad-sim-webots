@@ -30,7 +30,12 @@ desc: Writing, opening and simulating a Webots world.
 # and 'reading()'), 'naming' (#799) and the run's budget as request["timeout"]
 # (#797). 0.8.220 is the first release published with all of them; this
 # package is written against the release it was tested with.
-partcad: ">=0.8.220"
+#
+# What a run keeps, and the poses it hands over, need the release whose sandbox
+# has PartCAD's record writer ('record') and feed ('feed'), and which reads
+# 'keeps:' and 'feed:' below, for 'pc qual sim export' and 'pc qual sim
+# render' (partcad/partcad#1078). 0.10.129 is the release #1078 shipped in.
+partcad: ">=0.10.129"
 
 docs:
   intro: |
@@ -205,6 +210,23 @@ simulation:
     formatOptions:
       static: false
       names_file: true
+    # What the run hands over for PartCAD to draw it with: where every body is,
+    # and each joint, frame by frame, streamed by the supervisor as Webots
+    # steps ('PosesFeed'). A PartCAD that reads this asks for that instead of
+    # pictures, and draws the run itself, from any viewpoint and at any size,
+    # afterwards; one from before it asks for the pictures and the video, which
+    # this plugin still draws.
+    feed: poses
+    # What a run keeps, by type, for 'pc qual sim export -t <type>' ('keep'):
+    # the world as Webots ran it, beside the one exported, which stays as the
+    # exporter wrote it, and what Webots wrote while it ran.
+    keeps:
+      wbt:
+        desc: >-
+          The world Webots ran (<scene>.run.wbt) - the step and the gravity the run used, without the supervisor
+          that read it - the meshes it refers to, and the sidecar of PartCAD's names
+      log:
+        desc: What Webots wrote while it ran
     # Where Webots comes from on a machine that does not have it: this
     # package's image (`container/Dockerfile`), which is Cyberbotics' own
     # `cyberbotics/webots:R2027a-ubuntu26.04` with the Python a PartCAD sandbox

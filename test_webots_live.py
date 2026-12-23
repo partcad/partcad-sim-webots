@@ -28,6 +28,7 @@ is the one place they all must run:
 """
 
 import asyncio
+import json
 import math
 import os
 import shutil
@@ -177,3 +178,33 @@ def test_the_pictures_and_the_video_are_drawn(package, tmp_path):
     for name in snapshot["files"].values():
         assert (tmp_path / name).stat().st_size > 0
     assert result.get("video") == "video.webm" and (tmp_path / "video.webm").stat().st_size > 0
+
+
+def test_the_run_s_poses_are_handed_over_frame_by_frame_and_its_world_is_kept(package, tmp_path):
+    """What a PartCAD that draws the run itself asks for: the poses at the feed's rate, and a record of the run."""
+    feed = pytest.importorskip("feed", reason="this PartCAD has no feeds")
+    pytest.importorskip("record", reason="this PartCAD has no record writer")
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    asked = {"feed": {"spool": str(spool), "kind": "poses", "rate": 25.0}, "feed_spool": str(spool)}
+    result = run(package, run_dir, "bolted", duration=0.2, timestep=0.0005, record=str(run_dir), **asked)
+
+    assert result["success"] and "snapshots" not in result and "video" not in result
+    names = sorted(name for name in os.listdir(spool) if name.startswith("frame-"))
+    frames = [feed.decode_frame((spool / name).read_bytes(), k) for k, name in enumerate(names)]
+    assert [frame["time"] for frame in frames] == pytest.approx([0.0, 0.04, 0.08, 0.12, 0.16, 0.2])
+    assert frames[0]["bodies"] == {
+        name: {"pos": body["pos"], "quat": body["quat"]} for name, body in result["before"]["bodies"].items()
+    }
+    # Released level, the bar falls from 90 degrees.
+    swing = [frame["joints"]["swing"] for frame in frames]
+    assert swing[0] == pytest.approx(90.0, abs=1e-6) and swing == sorted(swing, reverse=True) and swing[-1] < 60.0
+    manifest = feed.decode_manifest((spool / "manifest.json").read_bytes())
+    assert manifest["bodies"] == sorted(result["before"]["bodies"])
+
+    kept = json.loads((run_dir / "record.json").read_text())["kept"]
+    assert kept["wbt"][0] == "scene.run.wbt" and kept["wbt"][-1] == "scene.wbt.names.json"
+    assert kept["log"] == ["scene.webots.log"]
+    assert "basicTimeStep 0.5" in (run_dir / "scene.run.wbt").read_text()

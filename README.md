@@ -172,23 +172,61 @@ the run enforces from outside, killing Webots' whole process group: a Webots in 
 runs on for ever. A Webots that has not started the supervisor within `startup_timeout` is reported as one that hung
 while it started, with the end of what it wrote; a state that stops being a number ends the run as diverged.
 
+## The poses PartCAD draws the run from
+
+A PartCAD that draws a run itself (0.10.129 on, reading `feed: poses` on this package's declaration) asks for no
+picture and no video. It asks instead for the run's *poses*: where every body is, at 25 frames a second of simulated
+time, and each joint's position. The supervisor writes them as Webots steps, a line of JSON a frame, at the first step
+at or past each frame's instant, into a file in the run's scratch directory (`Stream` in `partcad_supervisor.py`); this
+plugin reads each line while Webots is still running and hands it to PartCAD's feed, frame by frame, under PartCAD's
+names, in the scene's frame and in millimetres, each joint as its reading has it (`PosesFeed`). So PartCAD takes each
+frame while the run goes on, and draws the run from any viewpoint, at any size, over any stretch of it, afterwards and
+without running it again. Before the first frame, the feed's manifest names the bodies, says what the exporter added
+to the scene - the ground, where it wrote one, and its light - and the step, the gravity and the length of the run.
+
+With it, `pc qual sim render` draws the run from any `--view`, writes it as an animated glTF (`-t glb`), and `pc qual
+sim export -t csv` writes its trajectory. A PartCAD from before asks for the pictures and the video, which this package
+still draws (see "Pictures").
+
+## What a run keeps
+
+A run also keeps, for the next tool, in PartCAD's record of the run - the directory the world was exported into
+(`keep`):
+
+| type | what it is |
+| --- | --- |
+| `wbt` | `<scene>.run.wbt`, the world as Webots ran it - the step and the gravity the run used written in, without the supervisor that read the run, whose controller is this plugin's - beside the world exported, with every mesh it names and the sidecar of PartCAD's names (`<scene>.wbt.names.json`) |
+| `log` | `<scene>.webots.log`, everything Webots wrote while it ran |
+
+```shell
+pc qual sim export -t wbt :pendulum      # pendulum.<simulation>.wbt/: the world as it ran, its meshes, its names
+pc qual sim export -t log :pendulum      # what Webots wrote
+```
+
+So the `wbt` directory opens in Webots as it ran; the world exported stays as the exporter wrote it. A file reached
+through a link is not kept, and the run says so in a warning. `keeps:` on the `simulation:` declaration says the same,
+so any other type is refused before anything runs. The record is cached with the run, so exporting a run that has not
+changed runs nothing.
+
 ## Pictures
 
-The two snapshots and the video PartCAD asks for are drawn on the CPU by `snapshot_raster.py` -- the same file as in
+The two snapshots and the video a PartCAD from before 0.10.129 asks for are drawn on the CPU by `snapshot_raster.py` -- the same file as in
 partcad-sim-mujoco and partcad-sim-gazebo, kept identical -- from the meshes the exporter wrote and the poses the
 supervisor recorded, since Webots' own renderer needs a GPU.
 
 ## Tests
 
 ```shell
-pytest test_export_wbt.py test_simulate_webots.py                      # no Webots needed
+pytest test_export_wbt.py test_simulate_webots.py test_feed.py         # no Webots needed
 container/test.sh ghcr.io/partcad/partcad-sim-webots:latest              # everything, in a real Webots
 container/check.sh ghcr.io/partcad/partcad-sim-webots:latest             # the image itself
 ```
 
 `test_webots_live.py` exports the scenes of `tests/data` through PartCAD and runs them in Webots, held to closed forms:
 the pendulum of PartCAD's `examples/feature_simulate_joints` (567.41 deg/s through the bottom after 0.26477 s), a free
-fall, a block at rest, the tilted stacks, a float in water, and a run under a gravity of its own.
+fall, a block at rest, the tilted stacks, a float in water, and a run under a gravity of its own -- and the pendulum's
+poses handed over at the feed's rate with the world it ran kept. `test_feed.py` checks the same feed and record against
+a fake Webots that streams as the supervisor does, and the supervisor's stream against a stand-in for Webots' library.
 
 Run against the examples in PartCAD's own tree with `pc qual test --simulation --plugin
 //pub/feature/simulate/webots:webots`, every declaration of `feature_simulate_joints` whose joint Webots has passes its

@@ -49,6 +49,18 @@ outside as well, killing Webots' whole process group: a Webots in batch mode
 whose supervisor has died runs on for ever. A Webots that has not started the
 supervisor within ``startup_timeout`` is reported as one that hung while it
 started, with the end of what it wrote.
+
+**The poses PartCAD draws the run from.** A PartCAD that draws a run itself
+(its ``feed: poses``, on this package's declaration) asks for no picture and no
+video, and for the run's poses instead: the supervisor writes where every body
+and joint is at the feed's rate as Webots steps, a line a frame, and this reads
+each line while Webots is still running and hands it to PartCAD's feed under
+PartCAD's names, in the scene's frame and units ('PosesFeed').
+
+**What a run keeps.** Asked for a record (PartCAD's 'record'), the run keeps
+the world as Webots ran it, beside the one exported (``<scene>.run.wbt``), with
+the meshes it names and the sidecar, as ``wbt``, and what Webots wrote, as
+``log`` ('keep'), for ``pc qual sim export``.
 """
 
 import json
@@ -85,6 +97,20 @@ POLL = 0.1
 STDOUT_LINES = 30
 
 SUPERVISOR = "partcad_supervisor"
+
+# What the supervisor streams the run's poses into, in the run's scratch
+# directory: a line of JSON a frame.
+FRAME_STREAM = "frames.jsonl"
+
+# The types a run keeps in PartCAD's record of it, for 'pc qual sim export'.
+KEPT_WORLD = "wbt"
+KEPT_LOG = "log"
+# What each is kept under, beside the world exported: '<scene>' and these.
+RUN_WORLD_SUFFIX = ".run.wbt"
+LOG_SUFFIX = ".webots.log"
+
+# A mesh's file as the exporter names it in a world.
+MESH_URL = re.compile(r'url \[ "([^"]*)" \]')
 
 NO_WEBOTS = (
     "Webots is not installed here: no 'webots' on PATH, under WEBOTS_HOME or where Webots installs itself. Install "
@@ -349,7 +375,21 @@ def prepare_world(text, scene_dir, names, timestep, gravity):
             return match.group(0)
         return 'url [ "%s" ]' % os.path.abspath(os.path.join(scene_dir, url)).replace("\\", "/")
 
-    text = re.sub(r'url \[ "([^"]*)" \]', absolute, text)
+    text, rotation = ran_world(MESH_URL.sub(absolute, text), names, timestep, gravity)
+    text += 'DEF %s Robot {\n  name "partcad supervisor"\n  controller "%s"\n  supervisor TRUE\n}\n' % (
+        webots_common.SUPERVISOR_DEF,
+        SUPERVISOR,
+    )
+    return text, rotation
+
+
+def ran_world(text, names, timestep, gravity):
+    """The exported world with the step and the gravity a run uses set over what it says: (text, its rotation).
+
+    What 'prepare_world' adds the supervisor to, and what a run keeps
+    ('keep'): the world as Webots ran it, but for its meshes' names and the
+    supervisor that read it.
+    """
     text = re.sub(r"(\n  basicTimeStep )[^\n]*", r"\g<1>%s" % webots_common.number(timestep * 1000.0), text, count=1)
     rotation = names.rotation()
     if gravity is not None:
@@ -364,10 +404,6 @@ def prepare_world(text, scene_dir, names, timestep, gravity):
         )
         if not count:
             raise ValueError("The world has no 'Pose' called '%s' to turn for the run's gravity" % world)
-    text += 'DEF %s Robot {\n  name "partcad supervisor"\n  controller "%s"\n  supervisor TRUE\n}\n' % (
-        webots_common.SUPERVISOR_DEF,
-        SUPERVISOR,
-    )
     return text, rotation
 
 
@@ -436,9 +472,15 @@ class Run:
         return [line for line in text.splitlines() if line.strip() and not NOISE.search(line)][-lines:]
 
 
-def wait(run, result_file, deadline, startup_deadline, started_file):
-    """Wait for the supervisor's answer; raise OutOfTime or an Exception saying how Webots ended without one."""
+def wait(run, result_file, deadline, startup_deadline, started_file, poll=None):
+    """Wait for the supervisor's answer; raise OutOfTime or an Exception saying how Webots ended without one.
+
+    'poll' is called each time round, while Webots runs: what reads the
+    frames the supervisor streams.
+    """
     while True:
+        if poll is not None:
+            poll()
         if os.path.isfile(result_file):
             # Webots quits once the supervisor asks; give it a moment to.
             end = time.monotonic() + 10.0
@@ -835,6 +877,240 @@ def record_video(path, video, scene_file, names, frames, inverse, deadline, warn
 
 
 #
+# The poses PartCAD draws the run from
+#
+
+
+def feed_producer(request):
+    """The poses feed PartCAD asked for, as a producer of it (PartCAD's 'feed'), or None where it asked for none.
+
+    A PartCAD that draws a run itself (its 'feed: poses', on this package's
+    declaration) asks for where every body is, frame by frame, instead of
+    pictures and a video. One from before feeds asks for none and has no 'feed'
+    module to import; it is answered with the pictures and the video it asked
+    for, drawn here, as it always was.
+    """
+    if not isinstance(request, dict) or not request.get("feed"):
+        return None
+    try:
+        import feed
+    except ImportError:
+        return None
+    producer = feed.Producer(request)
+    return producer if producer.active else None
+
+
+def added_to_scene(names):
+    """What the exporter added to the scene PartCAD wrote, for the feed's manifest: the ground and the light.
+
+    The ground is a plane through the scene's origin facing up, in the scene's
+    frame -- inside the world's 'Pose', which turns with a leaning gravity --
+    where the export wrote one; a 'DirectionalLight' always ('write_world' in
+    'export_wbt.py'). Not its 'Background', a plain colour behind the scene:
+    PartCAD draws no sky, and says so of every picture of a run whose manifest
+    names one.
+    """
+    added = []
+    if names.webots.get("ground"):
+        added.append({"kind": "plane", "origin": [0.0, 0.0, 0.0], "normal": [0.0, 0.0, 1.0], "name": "ground"})
+    added.append({"kind": "light", "name": "light"})
+    return added
+
+
+def frame_joints(reading):
+    """Each joint's position out of a 'joints' reading, as a feed's frame says it: a number, or one per parameter."""
+    found = {}
+    for name, state in (reading or {}).items():
+        position = state.get("pos") if isinstance(state, dict) else None
+        if isinstance(position, dict):
+            values = [position[key] for key in sorted(position)]
+            if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+                found[name] = [float(v) for v in values]
+        elif isinstance(position, (int, float)) and not isinstance(position, bool):
+            found[name] = float(position)
+    return found
+
+
+class PosesFeed:
+    """The run's poses feed, from what the supervisor streams as Webots steps ('Stream' in 'partcad_supervisor.py').
+
+    'take' reads every line the supervisor has finished since it was last
+    asked -- a frame's time and where every body and joint was, raw, in
+    Webots' frame -- and writes each frame due as PartCAD's feed has it: under
+    PartCAD's names, in the scene's frame, in millimetres, each joint's
+    position as its reading has it. The run calls it while it waits for
+    Webots, and once more when Webots is done. Nothing here can fail the run:
+    what cannot be read or written stops the feed, and 'problem' says why.
+    """
+
+    def __init__(self, producer, path, names, rotation, gravity):
+        self.producer = producer
+        self.path = path
+        self.names = names
+        self.inverse = webots_common.conjugate(rotation)
+        # A reader of its own: what a frame's joints cannot be read for is
+        # the run's own readings' to say, once.
+        self.reader = Reader(names, rotation, gravity, False)
+        self.offset = 0
+        self.rest = b""
+        self.unread = None
+
+    @property
+    def problem(self):
+        said = self.producer.problem if self.producer is not None else None
+        if self.unread is not None:
+            said = self.unread if said is None else "%s; %s" % (said, self.unread)
+        return said
+
+    def take(self):
+        if self.producer is None or not self.producer.active or self.unread is not None:
+            return
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(self.offset)
+                data = f.read()
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            self.unread = "the run's poses could not be read: %s" % e
+            return
+        self.offset += len(data)
+        lines = (self.rest + data).split(b"\n")
+        # The last piece is a line the supervisor has not finished writing.
+        self.rest = lines.pop()
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                raw = json.loads(line.decode("utf-8"))
+                t = float(raw["time"])
+                if not self.producer.due(t):
+                    continue
+                bodies = {
+                    body: {"pos": list(pos), "quat": list(q)}
+                    for body, (q, pos) in poses_of(raw, self.names, self.inverse).items()
+                }
+            except Exception as e:  # pylint: disable=broad-except
+                # Called while the run goes on and as it ends: it says what
+                # stopped it, and never stops the run.
+                self.unread = "the supervisor streamed a frame that is not one: %s: %s" % (type(e).__name__, e)
+                return
+            try:
+                joints = frame_joints(self.reader.joints(raw))
+            except Exception:  # pylint: disable=broad-except
+                joints = None
+            self.producer.frame(t, bodies, joints or None)
+
+
+#
+# What a run keeps
+#
+
+
+def _inside(name):
+    """'name' as a path relative to the world's directory, or None where it is no path inside it."""
+    if not name or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", name):
+        return None
+    relative = os.path.normpath(name)
+    if os.path.isabs(relative) or relative in (os.curdir, os.pardir) or relative.startswith(os.pardir + os.sep):
+        return None
+    return relative
+
+
+def referenced(text):
+    """The files a world names beside it, each by its path relative to its directory, once, in order: its meshes."""
+    found = []
+    for match in MESH_URL.finditer(text):
+        relative = _inside(match.group(1))
+        if relative is not None and relative not in found:
+            found.append(relative)
+    return found
+
+
+def _link_on_the_way(base, relative):
+    """The first part of 'relative' below 'base' that is a link, relative to 'base'; None where none is."""
+    path = base
+    walked = []
+    for part in relative.split(os.sep):
+        path = os.path.join(path, part)
+        walked.append(part)
+        if os.path.islink(path):
+            return os.path.join(*walked)
+    return None
+
+
+def record_of(request):
+    """PartCAD's record of this run ('record.Record'), or None where it asked for none or has no record writer."""
+    if not isinstance(request, dict) or not request.get("record"):
+        return None
+    try:
+        import record
+    except ImportError:
+        return None
+    kept = record.Record(request)
+    return kept if kept else None
+
+
+def run_world_of(scene_file):
+    """Where a run keeps the world it ran, beside the one exported: '<scene>.run.wbt'."""
+    stem = os.path.splitext(os.path.abspath(scene_file))[0]
+    return stem + RUN_WORLD_SUFFIX
+
+
+def log_of(scene_file):
+    """Where a run keeps what Webots wrote, beside the world exported: '<scene>.webots.log'."""
+    stem = os.path.splitext(os.path.abspath(scene_file))[0]
+    return stem + LOG_SUFFIX
+
+
+def keep(request, scene_file, names, timestep, gravity, warnings):
+    """Keep the world Webots ran and what it wrote in PartCAD's record of the run; the types kept, sorted.
+
+    'wbt' is the world as it ran, beside the one exported ('run_world_of'):
+    the step and the gravity the run used written in ('ran_world'), its
+    meshes named as the exporter named them, so that it opens in Webots beside
+    them as it is, and without the supervisor that read the run, whose
+    controller is this plugin's -- with every mesh it names and the sidecar of
+    PartCAD's names. The world exported stays as the exporter wrote it. 'log'
+    is what Webots wrote while it ran ('log_of'), where the run kept it. A file
+    reached through a link is not kept, and is said; nothing here fails a run
+    that has already happened.
+    """
+    kept = record_of(request)
+    if kept is None:
+        return []
+    try:
+        with open(scene_file, encoding="utf-8") as f:
+            text, _rotation = ran_world(f.read(), names, timestep, gravity)
+        world = run_world_of(scene_file)
+        with open(world, "w", encoding="utf-8") as f:
+            f.write(text)
+        kept.keep(KEPT_WORLD, world)
+        base = os.path.dirname(os.path.abspath(scene_file))
+        found = referenced(text)
+        import naming
+
+        found.append(os.path.relpath(naming.sidecar_path(scene_file), base))
+        for relative in found:
+            link = _link_on_the_way(base, relative)
+            if link is not None:
+                warnings.append(
+                    "'%s' is not kept for 'pc qual sim export': %s is a link, which a record does not keep"
+                    % (relative.replace(os.sep, "/"), link.replace(os.sep, "/"))
+                )
+                continue
+            if os.path.isfile(os.path.join(base, relative)):
+                kept.keep(KEPT_WORLD, os.path.join(base, relative))
+        if os.path.isfile(log_of(scene_file)):
+            kept.keep(KEPT_LOG, log_of(scene_file))
+        kept.write()
+    except Exception as e:  # pylint: disable=broad-except
+        warnings.append("what the run used could not be kept for 'pc qual sim export': %s: %s" % (type(e).__name__, e))
+        return []
+    return sorted(kept.kept)
+
+
+#
 # The run
 #
 
@@ -855,6 +1131,8 @@ def process(path, request):
     with open(scene_file, encoding="utf-8") as f:
         text, rotation = prepare_world(f.read(), os.path.dirname(os.path.abspath(scene_file)), names, timestep, gravity)
 
+    producer = feed_producer(request)
+    poses_feed = None
     scratch = tempfile.mkdtemp(prefix="partcad-webots-")
     run = None
     try:
@@ -891,6 +1169,20 @@ def process(path, request):
             # gives up on it, so that what it says is how far it got.
             "deadline": time.time() + max(1.0, deadline - time.monotonic() - 2.0),
         }
+        # The poses a PartCAD that draws the run itself asks for instead of
+        # pictures: streamed by the supervisor at the feed's rate, read here
+        # while Webots runs ('PosesFeed').
+        if producer is not None:
+            producer.manifest(
+                sorted(names.bodies),
+                added_to_scene(names),
+                timestep=float(timestep),
+                gravity=[float(v) for v in effective_gravity],
+                duration=float(duration),
+            )
+            plan["stream"] = os.path.join(scratch, FRAME_STREAM)
+            plan["stream_rate"] = producer.rate
+            poses_feed = PosesFeed(producer, plan["stream"], names, rotation, effective_gravity)
         with open(os.path.join(controller, "plan.json"), "w", encoding="utf-8") as f:
             json.dump(plan, f)
 
@@ -908,7 +1200,14 @@ def process(path, request):
             startup = STARTUP_TIMEOUT
         run = Run(command, scratch, environment, os.path.join(scratch, "webots.log"))
         try:
-            wait(run, result_file, deadline, time.monotonic() + startup, result_file + ".started")
+            wait(
+                run,
+                result_file,
+                deadline,
+                time.monotonic() + startup,
+                result_file + ".started",
+                poll=poses_feed.take if poses_feed is not None else None,
+            )
         except OutOfTime:
             raise OutOfTime(
                 "Webots did not finish %g s of simulated time within the run's budget of %g s, and was stopped so "
@@ -921,6 +1220,16 @@ def process(path, request):
     finally:
         if run is not None:
             run.stop()
+        if poses_feed is not None:
+            # What the supervisor streamed after the last look, and what it
+            # handed over of a run that failed halfway.
+            poses_feed.take()
+        if run is not None and request.get("record"):
+            # What Webots wrote, beside the world, for the record ('keep').
+            try:
+                shutil.copyfile(run.log, log_of(scene_file))
+            except OSError:
+                pass
         shutil.rmtree(scratch, ignore_errors=True)
 
     status = raw.get("status")
@@ -983,6 +1292,10 @@ def process(path, request):
         )
         if recorded:
             result["video"] = recorded
+    if poses_feed is not None and poses_feed.problem:
+        warnings.append(poses_feed.problem)
+    # The world Webots ran and what it wrote, kept for 'pc qual sim export'.
+    keep(request, scene_file, names, timestep, gravity, warnings)
     if warnings:
         result["warnings"] = warnings
     return result

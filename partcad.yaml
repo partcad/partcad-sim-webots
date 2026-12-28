@@ -5,7 +5,7 @@
 # about the same format:
 #
 #   export:      write a PartCAD scene or assembly out as a `.wbt` world
-#   simulation:  run one in Webots and say where everything ended up
+#   analysis:    run one in Webots and say where everything ended up
 #   open:        open one in the Webots GUI (`pc ide open --with webots`)
 #
 # They are declared together because they are one piece of knowledge: the
@@ -194,7 +194,7 @@ export:
     properties: true
 
 simulation:
-  webots:
+  webots: &webots
     desc: Run the scene in Webots under gravity and report where everything ended up.
     path: simulate_webots.py
     # The format the scene is handed over in, resolved in this package: the
@@ -253,6 +253,14 @@ simulation:
     # wall-clock seconds: a Webots that has said nothing by then has hung while
     # it started.
     startup_timeout: 120.0
+
+# The same engine under the name PartCAD has for it since 0.10.157, where
+# `simulation:` is retired. An older PartCAD reads the one above and passes this
+# one over, so both stay until `partcad:` above asks for 0.10.157 or later.
+analysis:
+  webots:
+    <<: *webots
+    kind: multibody
 
 open:
   webots:

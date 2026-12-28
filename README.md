@@ -10,7 +10,7 @@ It reports in the vocabulary [partcad-sim-mujoco](https://github.com/partcad/par
 | Entry | Name | What it is |
 | --- | --- | --- |
 | `export:` | `sim-webots:wbt` | a `.wbt` world and the meshes it references |
-| `simulation:` | `sim-webots:webots` | a run in Webots, `before`, `after` and `samples` |
+| `analysis:` (`simulation:` before PartCAD 0.10.157) | `sim-webots:webots` | a run in Webots, `before`, `after` and `samples` |
 | `open:` | `webots` | `pc ide open --with webots world.wbt` |
 
 There is no `import:`: reading a world means expanding Webots' PROTO nodes, which only Webots does completely.
